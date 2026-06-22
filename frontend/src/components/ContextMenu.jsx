@@ -1,17 +1,22 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react'
 import { formatShortcut, matchShortcut } from '../lib/shortcuts'
 
-export function ContextMenu({ x, y, items, onClose, visible }) {
+export function ContextMenu({ x, y, items, onClose, visible, onSelectionChange }) {
   const menuRef = useRef(null)
   const [selectedIndex, setSelectedIndex] = useState(-1)
   const [mounted, setMounted] = useState(false)
+  const prevVisibleRef = useRef(false)
 
   const validItems = items.filter(item => !item.hidden && !item.divider)
 
   useEffect(() => {
-    if (visible) {
+    if (visible && !prevVisibleRef.current) {
       setMounted(true)
       setSelectedIndex(-1)
+    }
+    prevVisibleRef.current = visible
+
+    if (visible) {
       requestAnimationFrame(() => {
         if (menuRef.current) {
           const rect = menuRef.current.getBoundingClientRect()
@@ -32,7 +37,13 @@ export function ContextMenu({ x, y, items, onClose, visible }) {
         }
       })
     }
-  }, [visible, x, y])
+  }, [visible, x, y, items])
+
+  useEffect(() => {
+    if (selectedIndex >= 0 && selectedIndex < validItems.length) {
+      onSelectionChange?.(validItems[selectedIndex])
+    }
+  }, [selectedIndex, validItems, onSelectionChange])
 
   useEffect(() => {
     if (!visible) return
@@ -73,6 +84,13 @@ export function ContextMenu({ x, y, items, onClose, visible }) {
             item.onClick?.()
           }
         }
+      } else if (key === 'tab') {
+        e.preventDefault()
+        setSelectedIndex(prev => {
+          if (prev < 0) return 0
+          if (prev >= validItems.length - 1) return 0
+          return prev + 1
+        })
       } else {
         const item = validItems.find(i => matchShortcut(e.key, i.shortcut))
         if (item && !item.disabled && !item.loading) {
@@ -82,14 +100,22 @@ export function ContextMenu({ x, y, items, onClose, visible }) {
       }
     }
 
+    const handleWheel = (e) => {
+      if (menuRef.current && menuRef.current.contains(e.target)) {
+        e.stopPropagation()
+      }
+    }
+
     document.addEventListener('mousedown', handleClickOutside)
-    document.addEventListener('keydown', handleKeyDown)
+    document.addEventListener('keydown', handleKeyDown, true)
     document.addEventListener('contextmenu', onClose)
+    document.addEventListener('wheel', handleWheel, true)
 
     return () => {
       document.removeEventListener('mousedown', handleClickOutside)
-      document.removeEventListener('keydown', handleKeyDown)
+      document.removeEventListener('keydown', handleKeyDown, true)
       document.removeEventListener('contextmenu', onClose)
+      document.removeEventListener('wheel', handleWheel, true)
     }
   }, [visible, selectedIndex, validItems, onClose])
 
@@ -115,12 +141,14 @@ export function ContextMenu({ x, y, items, onClose, visible }) {
         boxShadow: '0 8px 32px rgba(0,0,0,0.15)',
         border: '1px solid #e5e7eb',
         zIndex: 1500,
-        minWidth: 240,
-        opacity: 0,
-        transform: 'scale(0.95)',
+        minWidth: 260,
+        maxWidth: 360,
+        opacity: visible ? 1 : 0,
+        transform: visible ? 'scale(1)' : 'scale(0.95)',
         transformOrigin: 'top left',
         transition: 'opacity 0.15s ease-out, transform 0.15s ease-out',
-        userSelect: 'none'
+        userSelect: 'none',
+        pointerEvents: visible ? 'auto' : 'none'
       }}
     >
       {items.map((item, idx) => {
@@ -155,7 +183,7 @@ export function ContextMenu({ x, y, items, onClose, visible }) {
 
         return (
           <button
-            key={idx}
+            key={`${item.label || 'divider'}-${idx}`}
             onClick={handleClick}
             onMouseEnter={handleMouseEnter}
             disabled={item.disabled || item.loading}
@@ -167,30 +195,64 @@ export function ContextMenu({ x, y, items, onClose, visible }) {
               textAlign: 'left',
               padding: '10px 12px',
               border: 'none',
-              background: isSelected ? '#f3f4f6' : 'transparent',
+              background: isSelected ? '#eef2ff' : 'transparent',
               cursor: item.disabled || item.loading ? 'not-allowed' : 'pointer',
               borderRadius: 6,
               fontSize: 14,
               color: item.disabled ? '#9ca3af' : textColor,
               opacity: item.disabled ? 0.5 : 1,
-              transition: 'background 0.1s'
+              transition: 'background 0.1s',
+              position: 'relative',
+              overflow: 'hidden'
             }}
           >
+            {item.loading && (
+              <div style={{
+                position: 'absolute',
+                inset: 0,
+                background: 'linear-gradient(90deg, transparent, rgba(99,102,241,0.08), transparent)',
+                animation: 'shimmer 1.5s infinite'
+              }} />
+            )}
             {item.icon && (
-              <span style={{ fontSize: 16, width: 22, textAlign: 'center' }}>
-                {item.loading ? '⏳' : item.icon}
+              <span style={{
+                fontSize: 16, width: 22, textAlign: 'center',
+                position: 'relative', zIndex: 1,
+                display: 'inline-flex', alignItems: 'center', justifyContent: 'center'
+              }}>
+                {item.loading ? (
+                  <span style={{ animation: 'spin 0.8s linear infinite', display: 'inline-block' }}>⏳</span>
+                ) : item.icon}
               </span>
             )}
-            <span style={{ flex: 1 }}>{item.label}</span>
+            <span style={{ flex: 1, position: 'relative', zIndex: 1 }}>
+              {item.label}
+              {item.badge && (
+                <span style={{
+                  marginLeft: 8,
+                  fontSize: 10,
+                  padding: '2px 6px',
+                  borderRadius: 999,
+                  background: item.badgeColor || '#f3f4f6',
+                  color: item.badgeTextColor || '#6b7280',
+                  fontWeight: 500
+                }}>
+                  {item.badge}
+                </span>
+              )}
+            </span>
             {item.shortcut && (
               <span style={{
                 fontSize: 11,
-                color: '#9ca3af',
-                background: '#f3f4f6',
+                color: item.disabled ? '#d1d5db' : '#9ca3af',
+                background: item.loading ? '#eef2ff' : '#f3f4f6',
                 padding: '3px 8px',
                 borderRadius: 4,
                 fontWeight: 500,
-                whiteSpace: 'nowrap'
+                whiteSpace: 'nowrap',
+                position: 'relative',
+                zIndex: 1,
+                transition: 'all 0.15s'
               }}>
                 {formatShortcut(item.shortcut)}
               </span>
@@ -220,7 +282,7 @@ export function useContextMenu() {
       visible: true,
       x: clientX,
       y: clientY,
-      items,
+      items: [...items],
       contextData
     })
   }, [])
@@ -229,8 +291,26 @@ export function useContextMenu() {
     setState(s => ({ ...s, visible: false }))
   }, [])
 
-  const updateItems = useCallback((items) => {
-    setState(s => ({ ...s, items }))
+  const updateItems = useCallback((itemsOrUpdater) => {
+    setState(s => {
+      const newItems = typeof itemsOrUpdater === 'function'
+        ? itemsOrUpdater(s.items)
+        : itemsOrUpdater
+      return { ...s, items: [...newItems] }
+    })
+  }, [])
+
+  const updateItem = useCallback((indexOrPredicate, updates) => {
+    setState(s => {
+      const newItems = [...s.items]
+      const idx = typeof indexOrPredicate === 'function'
+        ? newItems.findIndex(indexOrPredicate)
+        : indexOrPredicate
+      if (idx >= 0 && idx < newItems.length && !newItems[idx].divider) {
+        newItems[idx] = { ...newItems[idx], ...updates }
+      }
+      return { ...s, items: newItems }
+    })
   }, [])
 
   return {
@@ -238,6 +318,7 @@ export function useContextMenu() {
     show,
     hide,
     updateItems,
+    updateItem,
     ContextMenuComponent: (
       <ContextMenu
         x={state.x}

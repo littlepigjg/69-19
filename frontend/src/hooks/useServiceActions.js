@@ -1,4 +1,4 @@
-import { useState, useCallback } from 'react'
+import { useState, useCallback, useMemo, useRef, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import useApi from './useApi'
 
@@ -10,33 +10,73 @@ export function useServiceActions({
   onToast,
   onConfirm
 }) {
-  const [loadingActions, setLoadingActions] = useState(new Map())
+  const [, forceUpdate] = useState(0)
   const navigate = useNavigate()
   const { post, put, del } = useApi('/api')
+  const loadingSetRef = useRef(new Set())
+  const activeServiceIdRef = useRef(null)
+  const rerender = useCallback(() => forceUpdate(n => n + 1), [])
 
-  const setLoading = useCallback((actionKey, isLoading) => {
-    setLoadingActions(prev => {
-      const next = new Map(prev)
-      if (isLoading) {
-        next.set(actionKey, true)
-      } else {
-        next.delete(actionKey)
+  const setLoading = useCallback((actionKey, isLoading, serviceId = null) => {
+    const set = loadingSetRef.current
+    const hadKey = set.has(actionKey)
+
+    if (isLoading) {
+      set.add(actionKey)
+    } else {
+      set.delete(actionKey)
+    }
+
+    if (serviceId !== null) {
+      if (isLoading && !hadKey) {
+        if (activeServiceIdRef.current === null) {
+          activeServiceIdRef.current = serviceId
+        }
+      } else if (!isLoading && hadKey) {
+        const hasOtherForService = Array.from(set).some(
+          k => k.endsWith(`-${serviceId}`)
+        )
+        if (!hasOtherForService && activeServiceIdRef.current === serviceId) {
+          activeServiceIdRef.current = null
+        }
       }
-      return next
-    })
-  }, [])
+    }
+
+    if (hadKey !== isLoading) {
+      rerender()
+    }
+  }, [rerender])
 
   const isLoading = useCallback((actionKey) => {
-    return loadingActions.has(actionKey)
-  }, [loadingActions])
+    return loadingSetRef.current.has(actionKey)
+  }, [])
+
+  const getServiceLoadingCount = useCallback((serviceId) => {
+    const prefixes = ['check-', 'maint-', 'exit-maint-', 'clone-', 'delete-']
+    let count = 0
+    for (const prefix of prefixes) {
+      if (loadingSetRef.current.has(`${prefix}${serviceId}`)) count++
+    }
+    return count
+  }, [])
+
+  const isServiceLoading = useCallback((serviceId) => {
+    return getServiceLoadingCount(serviceId) > 0
+  }, [getServiceLoadingCount])
 
   const clearAllLoading = useCallback(() => {
-    setLoadingActions(new Map())
-  }, [])
+    loadingSetRef.current.clear()
+    activeServiceIdRef.current = null
+    rerender()
+  }, [rerender])
 
   const handleTriggerCheck = useCallback(async (service, { onComplete } = {}) => {
     const actionKey = `check-${service.id}`
-    setLoading(actionKey, true)
+    if (isLoading(actionKey)) {
+      onComplete?.()
+      return
+    }
+    setLoading(actionKey, true, service.id)
     try {
       await post(`/services/${service.id}/check`)
       onToast?.(`已触发「${service.name}」检测`, 'success')
@@ -44,14 +84,18 @@ export function useServiceActions({
     } catch (e) {
       onToast?.(e.message || '触发失败', 'error')
     } finally {
-      setLoading(actionKey, false)
+      setLoading(actionKey, false, service.id)
       onComplete?.()
     }
-  }, [post, fetchServices, onToast, setLoading])
+  }, [post, fetchServices, onToast, setLoading, isLoading])
 
   const handleQuickMaintenance = useCallback(async (service, minutes, { onComplete } = {}) => {
     const actionKey = `maint-${service.id}`
-    setLoading(actionKey, true)
+    if (isLoading(actionKey)) {
+      onComplete?.()
+      return
+    }
+    setLoading(actionKey, true, service.id)
     try {
       await post('/maintenance/quick', { service_id: service.id, minutes })
       await fetchMaintenance?.()
@@ -60,14 +104,18 @@ export function useServiceActions({
     } catch (e) {
       onToast?.(e.message || '创建失败', 'error')
     } finally {
-      setLoading(actionKey, false)
+      setLoading(actionKey, false, service.id)
       onComplete?.()
     }
-  }, [post, fetchMaintenance, fetchServices, onToast, setLoading])
+  }, [post, fetchMaintenance, fetchServices, onToast, setLoading, isLoading])
 
   const handleExitMaintenance = useCallback(async (service, { onComplete } = {}) => {
     const actionKey = `exit-maint-${service.id}`
-    setLoading(actionKey, true)
+    if (isLoading(actionKey)) {
+      onComplete?.()
+      return
+    }
+    setLoading(actionKey, true, service.id)
     try {
       const now = new Date()
       const activeMaint = maintenance?.filter(m =>
@@ -83,10 +131,10 @@ export function useServiceActions({
     } catch (e) {
       onToast?.(e.message || '操作失败', 'error')
     } finally {
-      setLoading(actionKey, false)
+      setLoading(actionKey, false, service.id)
       onComplete?.()
     }
-  }, [maintenance, put, fetchMaintenance, fetchServices, onToast, setLoading])
+  }, [maintenance, put, fetchMaintenance, fetchServices, onToast, setLoading, isLoading])
 
   const handleEditConfig = useCallback((service, { onComplete } = {}) => {
     navigate(`/admin?edit=${service.id}`)
@@ -95,7 +143,11 @@ export function useServiceActions({
 
   const handleCloneService = useCallback(async (service, { onComplete } = {}) => {
     const actionKey = `clone-${service.id}`
-    setLoading(actionKey, true)
+    if (isLoading(actionKey)) {
+      onComplete?.()
+      return
+    }
+    setLoading(actionKey, true, service.id)
     try {
       const cloneData = { ...service }
       delete cloneData.id
@@ -107,12 +159,18 @@ export function useServiceActions({
     } catch (e) {
       onToast?.(e.message || '克隆失败', 'error')
     } finally {
-      setLoading(actionKey, false)
+      setLoading(actionKey, false, service.id)
       onComplete?.()
     }
-  }, [post, fetchServices, onToast, setLoading])
+  }, [post, fetchServices, onToast, setLoading, isLoading])
 
   const handleDeleteService = useCallback(async (service, { onComplete } = {}) => {
+    const actionKey = `delete-${service.id}`
+    if (isLoading(actionKey)) {
+      onComplete?.()
+      return
+    }
+
     const confirmed = await onConfirm?.({
       title: '确认删除',
       message: `确定要删除服务「${service.name}」吗？此操作不可恢复。`,
@@ -125,8 +183,7 @@ export function useServiceActions({
       return
     }
 
-    const actionKey = `delete-${service.id}`
-    setLoading(actionKey, true)
+    setLoading(actionKey, true, service.id)
     try {
       await del(`/services/${service.id}`)
       await fetchServices?.()
@@ -134,10 +191,10 @@ export function useServiceActions({
     } catch (e) {
       onToast?.(e.message || '删除失败', 'error')
     } finally {
-      setLoading(actionKey, false)
+      setLoading(actionKey, false, service.id)
       onComplete?.()
     }
-  }, [del, fetchServices, onToast, onConfirm, setLoading])
+  }, [del, fetchServices, onToast, onConfirm, setLoading, isLoading])
 
   const getLoadingState = useCallback((service) => {
     return {
@@ -150,14 +207,40 @@ export function useServiceActions({
            isLoading(`maint-${service.id}`) ||
            isLoading(`exit-maint-${service.id}`) ||
            isLoading(`clone-${service.id}`) ||
-           isLoading(`delete-${service.id}`)
+           isLoading(`delete-${service.id}`),
+      count: getServiceLoadingCount(service.id),
+      isActive: activeServiceIdRef.current === service.id
     }
-  }, [isLoading])
+  }, [isLoading, getServiceLoadingCount])
+
+  const computeAllLoadingServices = useCallback(() => {
+    const serviceIds = new Set()
+    for (const key of loadingSetRef.current) {
+      const match = key.match(/-(\d+)$/)
+      if (match) serviceIds.add(parseInt(match[1], 10))
+    }
+    return Array.from(serviceIds)
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      loadingSetRef.current.clear()
+      activeServiceIdRef.current = null
+    }
+  }, [])
 
   return {
     isLoading,
+    isServiceLoading,
+    getServiceLoadingCount,
     getLoadingState,
     clearAllLoading,
+    get activeLoadingServiceId() {
+      return activeServiceIdRef.current
+    },
+    get allLoadingServices() {
+      return computeAllLoadingServices()
+    },
     handleTriggerCheck,
     handleQuickMaintenance,
     handleExitMaintenance,

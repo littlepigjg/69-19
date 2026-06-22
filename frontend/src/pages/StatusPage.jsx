@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useCallback } from 'react'
+import React, { useState, useMemo, useCallback, useEffect } from 'react'
 import { Link } from 'react-router-dom'
 import { useApp } from '../App.jsx'
 import StatusBadge from '../components/StatusBadge.jsx'
@@ -13,14 +13,28 @@ import { useLongPress } from '../hooks/useLongPress'
 import { useServiceActions } from '../hooks/useServiceActions'
 import { SHORTCUT_KEYS } from '../lib/shortcuts'
 
-function ServiceCard({ service, onClick, selected, menuServiceId, onContextMenu, loadingState }) {
+function getLoadingActionLabel(state) {
+  if (state.check) return '检测中'
+  if (state.maint) return '设置维护'
+  if (state.exitMaint) return '退出维护'
+  if (state.clone) return '克隆中'
+  if (state.delete) return '删除中'
+  return null
+}
+
+function ServiceCard({
+  service, onClick, selected, menuServiceId,
+  onContextMenu, loadingState, isActiveLoading
+}) {
   const handleCardClick = useCallback((e) => {
+    if (loadingState?.any) return
     onClick?.(e)
-  }, [onClick])
+  }, [onClick, loadingState])
 
   const handleLongPress = useCallback((e) => {
+    if (loadingState?.any) return
     onContextMenu?.(e, service)
-  }, [onContextMenu, service])
+  }, [onContextMenu, service, loadingState])
 
   const { handlers } = useLongPress({
     onLongPress: handleLongPress,
@@ -38,41 +52,87 @@ function ServiceCard({ service, onClick, selected, menuServiceId, onContextMenu,
 
   const isMenuOpen = menuServiceId === service.id
   const hasLoading = loadingState?.any
+  const actionLabel = getLoadingActionLabel(loadingState || {})
+
+  const cardStyles = {
+    background: '#fff',
+    borderRadius: 14,
+    padding: 20,
+    border: isActiveLoading
+      ? `2px solid #6366f1`
+      : selected
+        ? `2px solid ${statusColor}`
+        : '2px solid transparent',
+    boxShadow: isActiveLoading
+      ? '0 4px 24px rgba(99,102,241,0.35)'
+      : isMenuOpen
+        ? `0 4px 20px ${statusColor}55`
+        : selected
+          ? `0 4px 20px ${statusColor}33`
+          : '0 1px 3px rgba(0,0,0,0.06)',
+    cursor: hasLoading ? 'wait' : 'pointer',
+    transition: 'all 0.2s',
+    minWidth: 280,
+    flex: '1 1 320px',
+    transform: isMenuOpen ? 'translateY(-2px)' : isActiveLoading ? 'translateY(-1px)' : 'none',
+    opacity: hasLoading ? 0.92 : 1,
+    position: 'relative',
+    overflow: 'hidden'
+  }
 
   return (
-    <div
-      {...handlers}
-      style={{
-        background: '#fff', borderRadius: 14, padding: 20,
-        border: selected ? `2px solid ${statusColor}` : '2px solid transparent',
-        boxShadow: isMenuOpen
-          ? `0 4px 20px ${statusColor}55`
-          : selected
-            ? `0 4px 20px ${statusColor}33`
-            : '0 1px 3px rgba(0,0,0,0.06)',
-        cursor: hasLoading ? 'wait' : 'pointer',
-        transition: 'all 0.2s',
-        minWidth: 280, flex: '1 1 320px',
-        transform: isMenuOpen ? 'translateY(-2px)' : 'none',
-        opacity: hasLoading ? 0.85 : 1
-      }}
-    >
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 14 }}>
+    <div {...handlers} style={cardStyles}>
+      {hasLoading && (
+        <div style={{
+          position: 'absolute',
+          inset: 0,
+          background: 'linear-gradient(90deg, transparent, rgba(99,102,241,0.05), transparent)',
+          animation: 'shimmer 2s infinite',
+          pointerEvents: 'none'
+        }} />
+      )}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 14, position: 'relative', zIndex: 1 }}>
         <div>
-          <h3 style={{ fontSize: 16, fontWeight: 600, marginBottom: 4 }}>{service.name}</h3>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
+            <h3 style={{ fontSize: 16, fontWeight: 600 }}>{service.name}</h3>
+            {isActiveLoading && (
+              <span style={{
+                fontSize: 10,
+                padding: '2px 8px',
+                borderRadius: 999,
+                background: '#eef2ff',
+                color: '#4f46e5',
+                fontWeight: 600,
+                animation: 'pulse 1.5s infinite'
+              }}>操作中</span>
+            )}
+          </div>
           <div style={{ fontSize: 12, color: '#6b7280', fontFamily: 'monospace' }}>
             {service.type.toUpperCase()} · {service.target}{service.type === 'tcp' && service.port ? `:${service.port}` : ''}
           </div>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          {hasLoading && (
-            <span style={{ fontSize: 14, animation: 'spin 1s linear infinite' }}>⏳</span>
+          {hasLoading && actionLabel && (
+            <div style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 4,
+              fontSize: 11,
+              color: '#6366f1',
+              fontWeight: 500,
+              padding: '4px 10px',
+              background: '#eef2ff',
+              borderRadius: 999
+            }}>
+              <span style={{ animation: 'spin 0.8s linear infinite', display: 'inline-block' }}>⏳</span>
+              {actionLabel}
+            </div>
           )}
           <StatusBadge status={service.summary?.status} />
         </div>
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginBottom: 14 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginBottom: 14, position: 'relative', zIndex: 1 }}>
         <div style={{ background: '#f9fafb', padding: 10, borderRadius: 8 }}>
           <div style={{ fontSize: 11, color: '#6b7280', marginBottom: 2 }}>可用率</div>
           <div style={{ fontSize: 20, fontWeight: 700, color: availColor }}>
@@ -87,10 +147,12 @@ function ServiceCard({ service, onClick, selected, menuServiceId, onContextMenu,
         </div>
       </div>
 
-      <MiniAvailabilityBars serviceId={service.id} />
+      <div style={{ position: 'relative', zIndex: 1 }}>
+        <MiniAvailabilityBars serviceId={service.id} />
+      </div>
 
       {service.summary?.lastCheck && (
-        <div style={{ fontSize: 11, color: '#9ca3af', marginTop: 10 }}>
+        <div style={{ fontSize: 11, color: '#9ca3af', marginTop: 10, position: 'relative', zIndex: 1 }}>
           上次检测: {formatRelativeTime(service.summary.lastCheck)}
         </div>
       )}
@@ -177,7 +239,7 @@ export default function StatusPage() {
   const { services, fetchServices, maintenance, fetchMaintenance, lastUpdate, isConnected, connectionState } = useApp()
   const [selected, setSelected] = useState(null)
   const [menuServiceId, setMenuServiceId] = useState(null)
-  const { show: showMenu, hide: hideMenu, updateItems, ContextMenuComponent } = useContextMenu()
+  const { show: showMenu, hide: hideMenu, updateItems, visible: menuVisible, contextData, ContextMenuComponent } = useContextMenu()
   const { show: showToast, ToastComponent } = useToast()
   const { confirm, setLoading: setConfirmLoading, ConfirmDialogComponent } = useConfirm()
 
@@ -198,6 +260,8 @@ export default function StatusPage() {
   const buildMenuItems = useCallback((service) => {
     const loadingState = serviceActions.getLoadingState(service)
     const isMaintenance = service.summary?.status === 'maintenance'
+    const hasAnyLoading = loadingState.any
+    const actionCount = loadingState.count
 
     return [
       {
@@ -206,7 +270,11 @@ export default function StatusPage() {
         shortcut: SHORTCUT_KEYS.REFRESH,
         onClick: () => serviceActions.handleTriggerCheck(service, { onComplete: hideMenu }),
         loading: loadingState.check,
-        color: 'primary'
+        disabled: hasAnyLoading && !loadingState.check,
+        color: 'primary',
+        badge: actionCount > 0 && !loadingState.check ? `${actionCount}项操作中` : undefined,
+        badgeColor: loadingState.check ? '#dbeafe' : '#fef3c7',
+        badgeTextColor: loadingState.check ? '#1d4ed8' : '#92400e'
       },
       isMaintenance
         ? {
@@ -215,6 +283,7 @@ export default function StatusPage() {
             shortcut: SHORTCUT_KEYS.MAINTENANCE,
             onClick: () => serviceActions.handleExitMaintenance(service, { onComplete: hideMenu }),
             loading: loadingState.exitMaint,
+            disabled: hasAnyLoading && !loadingState.exitMaint,
             color: 'success'
           }
         : {
@@ -223,6 +292,7 @@ export default function StatusPage() {
             shortcut: SHORTCUT_KEYS.MAINTENANCE,
             onClick: () => serviceActions.handleQuickMaintenance(service, 60, { onComplete: hideMenu }),
             loading: loadingState.maint,
+            disabled: hasAnyLoading && !loadingState.maint,
             color: 'warning'
           },
       { divider: true },
@@ -231,6 +301,7 @@ export default function StatusPage() {
         icon: 'ℹ',
         shortcut: SHORTCUT_KEYS.DETAIL,
         onClick: () => handleViewDetail(service),
+        disabled: hasAnyLoading,
         color: 'default'
       },
       {
@@ -238,6 +309,7 @@ export default function StatusPage() {
         icon: '✎',
         shortcut: SHORTCUT_KEYS.EDIT,
         onClick: () => serviceActions.handleEditConfig(service, { onComplete: hideMenu }),
+        disabled: hasAnyLoading,
         color: 'primary'
       },
       {
@@ -246,6 +318,7 @@ export default function StatusPage() {
         shortcut: SHORTCUT_KEYS.CLONE,
         onClick: () => serviceActions.handleCloneService(service, { onComplete: hideMenu }),
         loading: loadingState.clone,
+        disabled: hasAnyLoading && !loadingState.clone,
         color: 'default'
       },
       { divider: true },
@@ -259,15 +332,32 @@ export default function StatusPage() {
             hideMenu()
           }
         }),
+        disabled: hasAnyLoading,
         color: 'danger'
       }
     ]
   }, [serviceActions, handleViewDetail, hideMenu, setConfirmLoading])
 
   const handleContextMenu = useCallback((e, service) => {
+    const state = serviceActions.getLoadingState(service)
+    if (state.any) return
     setMenuServiceId(service.id)
     showMenu(e, buildMenuItems(service), service)
-  }, [showMenu, buildMenuItems])
+  }, [showMenu, buildMenuItems, serviceActions])
+
+  useEffect(() => {
+    if (!menuVisible || !contextData) return
+    const intervalId = setInterval(() => {
+      updateItems(buildMenuItems(contextData))
+    }, 120)
+    return () => clearInterval(intervalId)
+  }, [menuVisible, contextData, buildMenuItems, updateItems])
+
+  useEffect(() => {
+    if (!menuVisible) {
+      setMenuServiceId(null)
+    }
+  }, [menuVisible])
 
   const counts = useMemo(() => {
     let up = 0, down = 0, maint = 0, unk = 0
@@ -291,6 +381,8 @@ export default function StatusPage() {
     closed: { bg: '#fee2e2', text: '#991b1b', label: '连接已断开' }
   }[connectionState] || { bg: '#f3f4f6', text: '#6b7280', label: '未知' }
 
+  const hasAnyLoading = serviceActions.allLoadingServices.length > 0
+
   return (
     <div>
       <div style={{
@@ -298,7 +390,25 @@ export default function StatusPage() {
         alignItems: 'center', marginBottom: 24, flexWrap: 'wrap', gap: 16
       }}>
         <div>
-          <h2 style={{ fontSize: 28, fontWeight: 800, marginBottom: 4 }}>服务状态总览</h2>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <h2 style={{ fontSize: 28, fontWeight: 800, marginBottom: 4 }}>服务状态总览</h2>
+            {hasAnyLoading && (
+              <div style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6,
+                padding: '6px 12px',
+                background: '#eef2ff',
+                borderRadius: 999,
+                fontSize: 12,
+                color: '#4f46e5',
+                fontWeight: 600
+              }}>
+                <span style={{ animation: 'spin 0.8s linear infinite' }}>⏳</span>
+                {serviceActions.allLoadingServices.length} 个服务操作中
+              </div>
+            )}
+          </div>
           <p style={{ color: '#6b7280', fontSize: 14 }}>
             共 <b style={{ color: '#1f2937' }}>{counts.total}</b> 个服务
             {counts.down > 0 && <span style={{ color: '#dc2626', marginLeft: 12 }}>· {counts.down} 个故障</span>}
@@ -354,6 +464,7 @@ export default function StatusPage() {
             onContextMenu={handleContextMenu}
             menuServiceId={menuServiceId}
             loadingState={serviceActions.getLoadingState(svc)}
+            isActiveLoading={serviceActions.activeLoadingServiceId === svc.id}
           />
         ))}
       </div>
@@ -374,13 +485,6 @@ export default function StatusPage() {
       {ContextMenuComponent}
       {ToastComponent}
       {ConfirmDialogComponent}
-
-      <style>{`
-        @keyframes spin {
-          from { transform: rotate(0deg); }
-          to { transform: rotate(360deg); }
-        }
-      `}</style>
     </div>
   )
 }

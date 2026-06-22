@@ -18,8 +18,14 @@ export const SHORTCUT_LABELS = {
   e: 'E 编辑',
   c: 'C 克隆',
   delete: 'Del 删除',
-  backspace: '⌫ 删除'
+  backspace: '⌫ 删除',
+  escape: 'ESC 关闭',
+  enter: 'Enter 确认',
+  arrowup: '↑ 上移',
+  arrowdown: '↓ 下移'
 }
+
+export const USER_SHORTCUT_KEYS = ['r', 'm', 'd', 'e', 'c', 'delete']
 
 export function normalizeKey(key) {
   if (!key) return ''
