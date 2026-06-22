@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useCallback, useEffect } from 'react'
+import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react'
 import { Link } from 'react-router-dom'
 import { useApp } from '../App.jsx'
 import StatusBadge from '../components/StatusBadge.jsx'
@@ -24,23 +24,27 @@ function getLoadingActionLabel(state) {
 
 function ServiceCard({
   service, onClick, selected, menuServiceId,
-  onContextMenu, loadingState, isActiveLoading
+  onContextMenu, loadingState, isActiveLoading, isAnyLoadingGlobal
 }) {
+  const isThisLoading = loadingState?.any
+  const enabled = !isThisLoading && !isActiveLoading
+
   const handleCardClick = useCallback((e) => {
-    if (loadingState?.any) return
+    if (isThisLoading || isActiveLoading) return
     onClick?.(e)
-  }, [onClick, loadingState])
+  }, [onClick, isThisLoading, isActiveLoading])
 
   const handleLongPress = useCallback((e) => {
-    if (loadingState?.any) return
+    if (isThisLoading || isActiveLoading) return
     onContextMenu?.(e, service)
-  }, [onContextMenu, service, loadingState])
+  }, [onContextMenu, service, isThisLoading, isActiveLoading])
 
   const { handlers } = useLongPress({
     onLongPress: handleLongPress,
     onClick: handleCardClick,
     delay: 500,
-    moveThreshold: 10
+    moveThreshold: 10,
+    enabled
   })
 
   const statusColor = {
@@ -51,7 +55,6 @@ function ServiceCard({
   const availColor = avail >= 99 ? '#059669' : avail >= 95 ? '#d97706' : '#dc2626'
 
   const isMenuOpen = menuServiceId === service.id
-  const hasLoading = loadingState?.any
   const actionLabel = getLoadingActionLabel(loadingState || {})
 
   const cardStyles = {
@@ -70,19 +73,20 @@ function ServiceCard({
         : selected
           ? `0 4px 20px ${statusColor}33`
           : '0 1px 3px rgba(0,0,0,0.06)',
-    cursor: hasLoading ? 'wait' : 'pointer',
+    cursor: isThisLoading || isAnyLoadingGlobal ? 'wait' : 'pointer',
     transition: 'all 0.2s',
     minWidth: 280,
     flex: '1 1 320px',
     transform: isMenuOpen ? 'translateY(-2px)' : isActiveLoading ? 'translateY(-1px)' : 'none',
-    opacity: hasLoading ? 0.92 : 1,
+    opacity: isThisLoading ? 0.92 : isAnyLoadingGlobal && !isActiveLoading ? 0.7 : 1,
     position: 'relative',
-    overflow: 'hidden'
+    overflow: 'hidden',
+    filter: isAnyLoadingGlobal && !isActiveLoading && !isThisLoading ? 'grayscale(0.3)' : 'none'
   }
 
   return (
     <div {...handlers} style={cardStyles}>
-      {hasLoading && (
+      {isThisLoading && (
         <div style={{
           position: 'absolute',
           inset: 0,
@@ -90,6 +94,28 @@ function ServiceCard({
           animation: 'shimmer 2s infinite',
           pointerEvents: 'none'
         }} />
+      )}
+      {isAnyLoadingGlobal && !isThisLoading && !isActiveLoading && (
+        <div style={{
+          position: 'absolute',
+          inset: 0,
+          display: 'flex',
+          alignItems: 'flex-start',
+          justifyContent: 'flex-end',
+          padding: 16,
+          pointerEvents: 'none',
+          zIndex: 2
+        }}>
+          <span style={{
+            fontSize: 10,
+            padding: '3px 10px',
+            borderRadius: 999,
+            background: 'rgba(229,231,235,0.9)',
+            color: '#6b7280',
+            fontWeight: 600,
+            backdropFilter: 'blur(4px)'
+          }}>等待中</span>
+        </div>
       )}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 14, position: 'relative', zIndex: 1 }}>
         <div>
@@ -112,7 +138,7 @@ function ServiceCard({
           </div>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          {hasLoading && actionLabel && (
+          {isThisLoading && actionLabel && (
             <div style={{
               display: 'flex',
               alignItems: 'center',
@@ -239,9 +265,14 @@ export default function StatusPage() {
   const { services, fetchServices, maintenance, fetchMaintenance, lastUpdate, isConnected, connectionState } = useApp()
   const [selected, setSelected] = useState(null)
   const [menuServiceId, setMenuServiceId] = useState(null)
-  const { show: showMenu, hide: hideMenu, updateItems, visible: menuVisible, contextData, ContextMenuComponent } = useContextMenu()
+  const {
+    show: showMenu, hide: hideMenu, updateItems, setHeader,
+    visible: menuVisible, contextData, ContextMenuComponent
+  } = useContextMenu()
   const { show: showToast, ToastComponent } = useToast()
   const { confirm, setLoading: setConfirmLoading, ConfirmDialogComponent } = useConfirm()
+
+  const menuServiceRef = useRef(null)
 
   const serviceActions = useServiceActions({
     services,
@@ -252,16 +283,51 @@ export default function StatusPage() {
     onConfirm: confirm
   })
 
+  const isAnyLoadingGlobal = serviceActions.isAnyLoading()
+  const activeLoadingInfo = serviceActions.activeLoadingInfo
+  const activeLoadingService = activeLoadingInfo
+    ? services.find(s => s.id === activeLoadingInfo.serviceId)
+    : null
+
+  useEffect(() => {
+    const unsubscribe = serviceActions.subscribe(() => {
+      if (menuVisible && contextData) {
+        const items = buildMenuItemsForService(contextData)
+        updateItems(items)
+        const state = serviceActions.getLoadingState(contextData)
+        if (state.any) {
+          setHeader({
+            title: contextData.name,
+            status: getLoadingActionLabel(state) || '处理中',
+            color: '#6366f1'
+          })
+        } else if (activeLoadingService && activeLoadingService.id !== contextData.id) {
+          setHeader({
+            title: contextData.name,
+            status: `「${activeLoadingService.name}」${activeLoadingInfo?.label || '操作中'}，请等待`,
+            color: '#f59e0b'
+          })
+        } else {
+          setHeader({ title: null, status: null, color: null })
+        }
+      }
+    })
+    return unsubscribe
+  }, [serviceActions, menuVisible, contextData, updateItems, setHeader, activeLoadingService, activeLoadingInfo])
+
   const handleViewDetail = useCallback((service) => {
     setSelected(service.id)
     hideMenu()
   }, [hideMenu])
 
-  const buildMenuItems = useCallback((service) => {
+  const buildMenuItemsForService = useCallback((service) => {
+    if (!service) return []
     const loadingState = serviceActions.getLoadingState(service)
     const isMaintenance = service.summary?.status === 'maintenance'
     const hasAnyLoading = loadingState.any
-    const actionCount = loadingState.count
+    const activeSid = serviceActions.activeLoadingServiceId
+    const isOtherActive = activeSid !== null && activeSid !== service.id
+    const totalBusy = serviceActions.getTotalLoadingCount()
 
     return [
       {
@@ -270,11 +336,11 @@ export default function StatusPage() {
         shortcut: SHORTCUT_KEYS.REFRESH,
         onClick: () => serviceActions.handleTriggerCheck(service, { onComplete: hideMenu }),
         loading: loadingState.check,
-        disabled: hasAnyLoading && !loadingState.check,
+        disabled: (hasAnyLoading && !loadingState.check) || isOtherActive,
         color: 'primary',
-        badge: actionCount > 0 && !loadingState.check ? `${actionCount}项操作中` : undefined,
-        badgeColor: loadingState.check ? '#dbeafe' : '#fef3c7',
-        badgeTextColor: loadingState.check ? '#1d4ed8' : '#92400e'
+        badge: isOtherActive && totalBusy > 0 ? `${totalBusy}项操作中` : undefined,
+        badgeColor: '#fef3c7',
+        badgeTextColor: '#92400e'
       },
       isMaintenance
         ? {
@@ -283,7 +349,7 @@ export default function StatusPage() {
             shortcut: SHORTCUT_KEYS.MAINTENANCE,
             onClick: () => serviceActions.handleExitMaintenance(service, { onComplete: hideMenu }),
             loading: loadingState.exitMaint,
-            disabled: hasAnyLoading && !loadingState.exitMaint,
+            disabled: (hasAnyLoading && !loadingState.exitMaint) || isOtherActive,
             color: 'success'
           }
         : {
@@ -292,7 +358,7 @@ export default function StatusPage() {
             shortcut: SHORTCUT_KEYS.MAINTENANCE,
             onClick: () => serviceActions.handleQuickMaintenance(service, 60, { onComplete: hideMenu }),
             loading: loadingState.maint,
-            disabled: hasAnyLoading && !loadingState.maint,
+            disabled: (hasAnyLoading && !loadingState.maint) || isOtherActive,
             color: 'warning'
           },
       { divider: true },
@@ -301,7 +367,7 @@ export default function StatusPage() {
         icon: 'ℹ',
         shortcut: SHORTCUT_KEYS.DETAIL,
         onClick: () => handleViewDetail(service),
-        disabled: hasAnyLoading,
+        disabled: hasAnyLoading || isOtherActive,
         color: 'default'
       },
       {
@@ -309,7 +375,7 @@ export default function StatusPage() {
         icon: '✎',
         shortcut: SHORTCUT_KEYS.EDIT,
         onClick: () => serviceActions.handleEditConfig(service, { onComplete: hideMenu }),
-        disabled: hasAnyLoading,
+        disabled: hasAnyLoading || isOtherActive,
         color: 'primary'
       },
       {
@@ -318,7 +384,7 @@ export default function StatusPage() {
         shortcut: SHORTCUT_KEYS.CLONE,
         onClick: () => serviceActions.handleCloneService(service, { onComplete: hideMenu }),
         loading: loadingState.clone,
-        disabled: hasAnyLoading && !loadingState.clone,
+        disabled: (hasAnyLoading && !loadingState.clone) || isOtherActive,
         color: 'default'
       },
       { divider: true },
@@ -332,7 +398,7 @@ export default function StatusPage() {
             hideMenu()
           }
         }),
-        disabled: hasAnyLoading,
+        disabled: hasAnyLoading || isOtherActive,
         color: 'danger'
       }
     ]
@@ -341,21 +407,34 @@ export default function StatusPage() {
   const handleContextMenu = useCallback((e, service) => {
     const state = serviceActions.getLoadingState(service)
     if (state.any) return
-    setMenuServiceId(service.id)
-    showMenu(e, buildMenuItems(service), service)
-  }, [showMenu, buildMenuItems, serviceActions])
+    const activeSid = serviceActions.activeLoadingServiceId
+    if (activeSid !== null && activeSid !== service.id) {
+      const activeSvc = services.find(s => s.id === activeSid)
+      menuServiceRef.current = service
+      setMenuServiceId(service.id)
+      showMenu(e, buildMenuItemsForService(service), {
+        contextData: service,
+        headerTitle: service.name,
+        headerStatus: activeSvc
+          ? `「${activeSvc.name}」操作中，请等待完成`
+          : '其他操作进行中，请稍候',
+        headerColor: '#f59e0b'
+      })
+      return
+    }
 
-  useEffect(() => {
-    if (!menuVisible || !contextData) return
-    const intervalId = setInterval(() => {
-      updateItems(buildMenuItems(contextData))
-    }, 120)
-    return () => clearInterval(intervalId)
-  }, [menuVisible, contextData, buildMenuItems, updateItems])
+    menuServiceRef.current = service
+    setMenuServiceId(service.id)
+    showMenu(e, buildMenuItemsForService(service), {
+      contextData: service,
+      headerTitle: service.name
+    })
+  }, [serviceActions, services, showMenu, buildMenuItemsForService])
 
   useEffect(() => {
     if (!menuVisible) {
       setMenuServiceId(null)
+      menuServiceRef.current = null
     }
   }, [menuVisible])
 
@@ -381,7 +460,7 @@ export default function StatusPage() {
     closed: { bg: '#fee2e2', text: '#991b1b', label: '连接已断开' }
   }[connectionState] || { bg: '#f3f4f6', text: '#6b7280', label: '未知' }
 
-  const hasAnyLoading = serviceActions.allLoadingServices.length > 0
+  const totalLoading = serviceActions.getTotalLoadingCount()
 
   return (
     <div>
@@ -392,7 +471,7 @@ export default function StatusPage() {
         <div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
             <h2 style={{ fontSize: 28, fontWeight: 800, marginBottom: 4 }}>服务状态总览</h2>
-            {hasAnyLoading && (
+            {totalLoading > 0 && activeLoadingService && (
               <div style={{
                 display: 'flex',
                 alignItems: 'center',
@@ -402,10 +481,12 @@ export default function StatusPage() {
                 borderRadius: 999,
                 fontSize: 12,
                 color: '#4f46e5',
-                fontWeight: 600
+                fontWeight: 600,
+                boxShadow: '0 0 0 1px rgba(99,102,241,0.15)'
               }}>
                 <span style={{ animation: 'spin 0.8s linear infinite' }}>⏳</span>
-                {serviceActions.allLoadingServices.length} 个服务操作中
+                「{activeLoadingService.name}」{activeLoadingInfo?.label || '操作中'}
+                {serviceActions.allLoadingServices.length > 1 && `（+${serviceActions.allLoadingServices.length - 1}）`}
               </div>
             )}
           </div>
@@ -465,6 +546,7 @@ export default function StatusPage() {
             menuServiceId={menuServiceId}
             loadingState={serviceActions.getLoadingState(svc)}
             isActiveLoading={serviceActions.activeLoadingServiceId === svc.id}
+            isAnyLoadingGlobal={isAnyLoadingGlobal}
           />
         ))}
       </div>

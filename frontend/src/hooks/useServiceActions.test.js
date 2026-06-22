@@ -29,8 +29,6 @@ describe('hooks/useServiceActions', () => {
     { id: 2, name: '服务B', type: 'http', summary: { status: 'down' } }
   ]
 
-  const mockMaintenance = []
-
   beforeEach(() => {
     vi.clearAllMocks()
     mockApi = {
@@ -46,16 +44,21 @@ describe('hooks/useServiceActions', () => {
     mockFetchMaintenance = vi.fn().mockResolvedValue([])
   })
 
-  it('should initialize with no loading state', () => {
-    const { result } = renderHook(() => useServiceActions({
-      services: mockServices,
-      maintenance: mockMaintenance,
+  const render = (svcs = mockServices, maint = []) => {
+    return renderHook(() => useServiceActions({
+      services: svcs,
+      maintenance: maint,
       fetchServices: mockFetchServices,
       fetchMaintenance: mockFetchMaintenance,
       onToast: mockToast,
       onConfirm: mockConfirm
     }))
+  }
 
+  it('should initialize with no loading state', () => {
+    const { result } = render()
+    expect(result.current.isAnyLoading()).toBe(false)
+    expect(result.current.getTotalLoadingCount()).toBe(0)
     expect(result.current.allLoadingServices).toEqual([])
     expect(result.current.activeLoadingServiceId).toBe(null)
 
@@ -65,15 +68,10 @@ describe('hooks/useServiceActions', () => {
     expect(state1.count).toBe(0)
   })
 
-  it('should track loading state for trigger check', async () => {
-    const { result } = renderHook(() => useServiceActions({
-      services: mockServices,
-      maintenance: mockMaintenance,
-      fetchServices: mockFetchServices,
-      fetchMaintenance: mockFetchMaintenance,
-      onToast: mockToast,
-      onConfirm: mockConfirm
-    }))
+  it('should track loading state and notify subscribers', async () => {
+    const { result } = render()
+    const subscriber = vi.fn()
+    result.current.subscribe(subscriber)
 
     expect(result.current.isLoading('check-1')).toBe(false)
     expect(result.current.isServiceLoading(1)).toBe(false)
@@ -91,12 +89,15 @@ describe('hooks/useServiceActions', () => {
       expect(result.current.isServiceLoading(1)).toBe(true)
       expect(result.current.activeLoadingServiceId).toBe(1)
       expect(result.current.allLoadingServices).toContain(1)
+      expect(result.current.isAnyLoading()).toBe(true)
+      expect(subscriber).toHaveBeenCalled()
       resolveCheck()
       await promise
     })
 
     expect(result.current.isLoading('check-1')).toBe(false)
     expect(result.current.isServiceLoading(1)).toBe(false)
+    expect(result.current.isAnyLoading()).toBe(false)
     expect(result.current.allLoadingServices).not.toContain(1)
     expect(mockToast).toHaveBeenCalledWith(
       expect.stringContaining('已触发'),
@@ -104,15 +105,8 @@ describe('hooks/useServiceActions', () => {
     )
   })
 
-  it('should prevent duplicate operations', async () => {
-    const { result } = renderHook(() => useServiceActions({
-      services: mockServices,
-      maintenance: mockMaintenance,
-      fetchServices: mockFetchServices,
-      fetchMaintenance: mockFetchMaintenance,
-      onToast: mockToast,
-      onConfirm: mockConfirm
-    }))
+  it('should prevent duplicate operations using operation lock', async () => {
+    const { result } = render()
 
     let resolveCheck
     mockApi.post.mockImplementationOnce(() => {
@@ -122,25 +116,49 @@ describe('hooks/useServiceActions', () => {
     })
 
     await act(async () => {
-      const promise1 = result.current.handleTriggerCheck(mockServices[0])
-      const promise2 = result.current.handleTriggerCheck(mockServices[0])
+      const p1 = result.current.handleTriggerCheck(mockServices[0])
+      const p2 = result.current.handleTriggerCheck(mockServices[0])
       resolveCheck()
-      await promise1
-      await promise2
+      await p1
+      await p2
     })
 
     expect(mockApi.post).toHaveBeenCalledTimes(1)
   })
 
+  it('should support subscribe and unsubscribe pattern', () => {
+    const { result } = render()
+    const sub1 = vi.fn()
+    const sub2 = vi.fn()
+
+    const unsub1 = result.current.subscribe(sub1)
+    const unsub2 = result.current.subscribe(sub2)
+
+    const subCountBefore = sub1.mock.calls.length
+
+    mockApi.post.mockResolvedValueOnce({ success: true })
+    act(() => {
+      result.current.handleTriggerCheck(mockServices[0])
+    })
+
+    expect(sub1).toHaveBeenCalledTimes(subCountBefore + 1)
+    expect(sub2).toHaveBeenCalledTimes(subCountBefore + 1)
+
+    unsub1()
+    const subCountBefore2 = sub2.mock.calls.length
+
+    act(() => {
+      result.current.handleQuickMaintenance(mockServices[1], 30)
+    })
+
+    expect(sub1).toHaveBeenCalledTimes(subCountBefore + 1)
+    expect(sub2).toHaveBeenCalledTimes(subCountBefore2 + 1)
+
+    unsub2()
+  })
+
   it('should handle quick maintenance action', async () => {
-    const { result } = renderHook(() => useServiceActions({
-      services: mockServices,
-      maintenance: mockMaintenance,
-      fetchServices: mockFetchServices,
-      fetchMaintenance: mockFetchMaintenance,
-      onToast: mockToast,
-      onConfirm: mockConfirm
-    }))
+    const { result } = render()
 
     await act(async () => {
       await result.current.handleQuickMaintenance(mockServices[0], 60)
@@ -157,15 +175,8 @@ describe('hooks/useServiceActions', () => {
     )
   })
 
-  it('should track separate loading states for different services', async () => {
-    const { result } = renderHook(() => useServiceActions({
-      services: mockServices,
-      maintenance: mockMaintenance,
-      fetchServices: mockFetchServices,
-      fetchMaintenance: mockFetchMaintenance,
-      onToast: mockToast,
-      onConfirm: mockConfirm
-    }))
+  it('should track separate loading states for different services independently', async () => {
+    const { result } = render()
 
     let resolve1, resolve2
     mockApi.post
@@ -183,6 +194,7 @@ describe('hooks/useServiceActions', () => {
       expect(result.current.allLoadingServices).toHaveLength(2)
       expect(result.current.allLoadingServices).toContain(1)
       expect(result.current.allLoadingServices).toContain(2)
+      expect(result.current.getTotalLoadingCount()).toBe(2)
 
       resolve1()
       await p1
@@ -190,23 +202,17 @@ describe('hooks/useServiceActions', () => {
 
     expect(result.current.isServiceLoading(1)).toBe(false)
     expect(result.current.isServiceLoading(2)).toBe(true)
+    expect(result.current.getTotalLoadingCount()).toBe(1)
 
     await act(async () => {
       resolve2()
     })
 
-    expect(result.current.allLoadingServices).toHaveLength(0)
+    expect(result.current.isAnyLoading()).toBe(false)
   })
 
-  it('should getLoadingState return correct state for each action', async () => {
-    const { result } = renderHook(() => useServiceActions({
-      services: mockServices,
-      maintenance: mockMaintenance,
-      fetchServices: mockFetchServices,
-      fetchMaintenance: mockFetchMaintenance,
-      onToast: mockToast,
-      onConfirm: mockConfirm
-    }))
+  it('getLoadingState should return correct activeLabel and isActive', async () => {
+    const { result } = render()
 
     let resolveClone
     mockApi.post.mockImplementationOnce(() => new Promise(r => {
@@ -223,6 +229,7 @@ describe('hooks/useServiceActions', () => {
       expect(state.any).toBe(true)
       expect(state.count).toBe(1)
       expect(state.isActive).toBe(true)
+      expect(state.activeLabel).toBe('克隆中')
 
       resolveClone()
       await promise
@@ -231,17 +238,11 @@ describe('hooks/useServiceActions', () => {
     const stateAfter = result.current.getLoadingState(mockServices[0])
     expect(stateAfter.any).toBe(false)
     expect(stateAfter.isActive).toBe(false)
+    expect(stateAfter.activeLabel).toBe(null)
   })
 
-  it('should require confirmation for delete and only proceed if confirmed', async () => {
-    const { result } = renderHook(() => useServiceActions({
-      services: mockServices,
-      maintenance: mockMaintenance,
-      fetchServices: mockFetchServices,
-      fetchMaintenance: mockFetchMaintenance,
-      onToast: mockToast,
-      onConfirm: mockConfirm
-    }))
+  it('delete should require confirmation and only proceed if confirmed', async () => {
+    const { result } = render()
 
     mockConfirm.mockResolvedValueOnce(false)
     await act(async () => {
@@ -261,15 +262,8 @@ describe('hooks/useServiceActions', () => {
     )
   })
 
-  it('clearAllLoading should reset all states', async () => {
-    const { result } = renderHook(() => useServiceActions({
-      services: mockServices,
-      maintenance: mockMaintenance,
-      fetchServices: mockFetchServices,
-      fetchMaintenance: mockFetchMaintenance,
-      onToast: mockToast,
-      onConfirm: mockConfirm
-    }))
+  it('clearAllLoading should reset everything', async () => {
+    const { result } = render()
 
     mockApi.post.mockImplementationOnce(() => new Promise(() => {}))
 
@@ -277,34 +271,93 @@ describe('hooks/useServiceActions', () => {
       result.current.handleTriggerCheck(mockServices[0])
     })
 
-    expect(result.current.allLoadingServices).not.toHaveLength(0)
+    expect(result.current.isAnyLoading()).toBe(true)
 
     act(() => {
       result.current.clearAllLoading()
     })
 
-    expect(result.current.allLoadingServices).toHaveLength(0)
+    expect(result.current.isAnyLoading()).toBe(false)
     expect(result.current.activeLoadingServiceId).toBe(null)
     expect(result.current.isServiceLoading(1)).toBe(false)
   })
 
-  it('should handle API errors gracefully', async () => {
-    const { result } = renderHook(() => useServiceActions({
-      services: mockServices,
-      maintenance: mockMaintenance,
-      fetchServices: mockFetchServices,
-      fetchMaintenance: mockFetchMaintenance,
-      onToast: mockToast,
-      onConfirm: mockConfirm
-    }))
+  it('should handle API errors gracefully and unlock state', async () => {
+    const { result } = render()
+    const err = new Error('Network error')
 
-    mockApi.post.mockRejectedValueOnce(new Error('Network error'))
+    mockApi.post.mockRejectedValueOnce(err)
 
     await act(async () => {
       await result.current.handleTriggerCheck(mockServices[0])
     })
 
     expect(result.current.isLoading('check-1')).toBe(false)
+    expect(result.current.isAnyLoading()).toBe(false)
     expect(mockToast).toHaveBeenCalledWith('Network error', 'error')
+
+    mockApi.post.mockResolvedValueOnce({ success: true })
+    await act(async () => {
+      await result.current.handleTriggerCheck(mockServices[0])
+    })
+    expect(mockToast).toHaveBeenLastCalledWith(
+      expect.stringContaining('已触发'),
+      'success'
+    )
+  })
+
+  it('activeLoadingInfo should return service info and label', async () => {
+    const { result } = render()
+
+    expect(result.current.activeLoadingInfo).toBe(null)
+
+    let resolve
+    mockApi.post.mockImplementationOnce(() => new Promise(r => {
+      resolve = () => r({})
+    }))
+
+    await act(async () => {
+      const p = result.current.handleQuickMaintenance(mockServices[0], 30)
+      expect(result.current.activeLoadingInfo).toEqual({
+        serviceId: 1,
+        label: '设置维护中'
+      })
+      resolve()
+      await p
+    })
+
+    expect(result.current.activeLoadingInfo).toBe(null)
+  })
+
+  it('should prevent duplicate operations on the SAME service via operationLockKey', async () => {
+    const { result } = render()
+
+    let resolve1, resolve2
+    mockApi.post
+      .mockImplementationOnce(() => new Promise(r => { resolve1 = () => r({}) }))
+      .mockImplementationOnce(() => new Promise(r => { resolve2 = () => r({}) }))
+
+    await act(async () => {
+      result.current.handleTriggerCheck(mockServices[0])
+    })
+
+    expect(result.current.isServiceLoading(1)).toBe(true)
+    expect(result.current.getLoadingState(mockServices[0]).count).toBe(1)
+
+    await act(async () => {
+      const p = result.current.handleTriggerCheck(mockServices[0])
+      resolve1()
+      await p
+    })
+
+    expect(mockApi.post).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      result.current.handleTriggerCheck(mockServices[1])
+    })
+
+    expect(mockApi.post).toHaveBeenCalledTimes(2)
+    expect(result.current.isServiceLoading(1)).toBe(false)
+    expect(result.current.isServiceLoading(2)).toBe(true)
   })
 })

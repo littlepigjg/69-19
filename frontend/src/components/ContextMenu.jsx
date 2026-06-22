@@ -1,60 +1,76 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react'
 import { formatShortcut, matchShortcut } from '../lib/shortcuts'
 
-export function ContextMenu({ x, y, items, onClose, visible, onSelectionChange }) {
+export function ContextMenu({
+  x, y, items, onClose, visible,
+  headerTitle, headerStatus, headerColor
+}) {
   const menuRef = useRef(null)
-  const [selectedIndex, setSelectedIndex] = useState(-1)
-  const [mounted, setMounted] = useState(false)
+  const mountedRef = useRef(false)
   const prevVisibleRef = useRef(false)
+  const [selectedIndex, setSelectedIndex] = useState(-1)
+  const [isRendered, setIsRendered] = useState(false)
+  const safeSetSelected = useCallback((updater) => {
+    if (!mountedRef.current) return
+    setSelectedIndex(updater)
+  }, [])
 
   const validItems = items.filter(item => !item.hidden && !item.divider)
 
   useEffect(() => {
-    if (visible && !prevVisibleRef.current) {
-      setMounted(true)
-      setSelectedIndex(-1)
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
     }
-    prevVisibleRef.current = visible
-
-    if (visible) {
-      requestAnimationFrame(() => {
-        if (menuRef.current) {
-          const rect = menuRef.current.getBoundingClientRect()
-          const viewportW = window.innerWidth
-          const viewportH = window.innerHeight
-          let left = x
-          let top = y
-          if (left + rect.width > viewportW) {
-            left = Math.max(8, viewportW - rect.width - 8)
-          }
-          if (top + rect.height > viewportH) {
-            top = Math.max(8, viewportH - rect.height - 8)
-          }
-          menuRef.current.style.left = `${left}px`
-          menuRef.current.style.top = `${top}px`
-          menuRef.current.style.opacity = '1'
-          menuRef.current.style.transform = 'scale(1)'
-        }
-      })
-    }
-  }, [visible, x, y, items])
+  }, [])
 
   useEffect(() => {
-    if (selectedIndex >= 0 && selectedIndex < validItems.length) {
-      onSelectionChange?.(validItems[selectedIndex])
+    if (visible) {
+      if (!prevVisibleRef.current) {
+        safeSetSelected(-1)
+      }
+      setIsRendered(true)
+      prevVisibleRef.current = true
+
+      const id = requestAnimationFrame(() => {
+        if (!mountedRef.current || !menuRef.current) return
+        const rect = menuRef.current.getBoundingClientRect()
+        const viewportW = window.innerWidth
+        const viewportH = window.innerHeight
+        let left = x
+        let top = y
+        if (left + rect.width > viewportW) {
+          left = Math.max(8, viewportW - rect.width - 8)
+        }
+        if (top + rect.height > viewportH) {
+          top = Math.max(8, viewportH - rect.height - 8)
+        }
+        menuRef.current.style.left = `${left}px`
+        menuRef.current.style.top = `${top}px`
+      })
+
+      return () => cancelAnimationFrame(id)
+    } else {
+      prevVisibleRef.current = false
+      const id = setTimeout(() => {
+        if (mountedRef.current) setIsRendered(false)
+      }, 160)
+      return () => clearTimeout(id)
     }
-  }, [selectedIndex, validItems, onSelectionChange])
+  }, [visible, x, y, safeSetSelected])
 
   useEffect(() => {
     if (!visible) return
 
     const handleClickOutside = (e) => {
+      if (!mountedRef.current) return
       if (menuRef.current && !menuRef.current.contains(e.target)) {
         onClose?.()
       }
     }
 
     const handleKeyDown = (e) => {
+      if (!mountedRef.current) return
       const key = e.key.toLowerCase()
 
       if (key === 'escape') {
@@ -64,29 +80,32 @@ export function ContextMenu({ x, y, items, onClose, visible, onSelectionChange }
       }
       if (key === 'arrowdown') {
         e.preventDefault()
-        setSelectedIndex(prev => {
+        safeSetSelected(prev => {
           if (prev < 0) return 0
           if (prev >= validItems.length - 1) return 0
           return prev + 1
         })
       } else if (key === 'arrowup') {
         e.preventDefault()
-        setSelectedIndex(prev => {
+        safeSetSelected(prev => {
           if (prev < 0) return validItems.length - 1
           if (prev <= 0) return validItems.length - 1
           return prev - 1
         })
       } else if (key === 'enter') {
         e.preventDefault()
-        if (selectedIndex >= 0 && selectedIndex < validItems.length) {
-          const item = validItems[selectedIndex]
-          if (!item.disabled && !item.loading) {
-            item.onClick?.()
+        setSelectedIndex(curr => {
+          if (curr >= 0 && curr < validItems.length) {
+            const item = validItems[curr]
+            if (!item.disabled && !item.loading) {
+              setTimeout(() => item.onClick?.(), 0)
+            }
           }
-        }
+          return curr
+        })
       } else if (key === 'tab') {
         e.preventDefault()
-        setSelectedIndex(prev => {
+        safeSetSelected(prev => {
           if (prev < 0) return 0
           if (prev >= validItems.length - 1) return 0
           return prev + 1
@@ -101,25 +120,31 @@ export function ContextMenu({ x, y, items, onClose, visible, onSelectionChange }
     }
 
     const handleWheel = (e) => {
-      if (menuRef.current && menuRef.current.contains(e.target)) {
+      if (menuRef.current?.contains(e.target)) {
         e.stopPropagation()
       }
     }
 
-    document.addEventListener('mousedown', handleClickOutside)
+    const handleContextMenu = (e) => {
+      if (!menuRef.current?.contains(e.target)) {
+        onClose?.()
+      }
+    }
+
+    document.addEventListener('mousedown', handleClickOutside, true)
     document.addEventListener('keydown', handleKeyDown, true)
-    document.addEventListener('contextmenu', onClose)
-    document.addEventListener('wheel', handleWheel, true)
+    document.addEventListener('contextmenu', handleContextMenu, true)
+    document.addEventListener('wheel', handleWheel, { passive: false, capture: true })
 
     return () => {
-      document.removeEventListener('mousedown', handleClickOutside)
+      document.removeEventListener('mousedown', handleClickOutside, true)
       document.removeEventListener('keydown', handleKeyDown, true)
-      document.removeEventListener('contextmenu', onClose)
-      document.removeEventListener('wheel', handleWheel, true)
+      document.removeEventListener('contextmenu', handleContextMenu, true)
+      document.removeEventListener('wheel', handleWheel, { capture: true })
     }
-  }, [visible, selectedIndex, validItems, onClose])
+  }, [visible, validItems, onClose, safeSetSelected])
 
-  if (!visible && !mounted) return null
+  if (!visible && !isRendered) return null
 
   const colorMap = {
     default: '#374151',
@@ -129,6 +154,8 @@ export function ContextMenu({ x, y, items, onClose, visible, onSelectionChange }
     danger: '#dc2626'
   }
 
+  const showHeader = headerTitle || headerStatus
+
   return (
     <div
       ref={menuRef}
@@ -137,12 +164,12 @@ export function ContextMenu({ x, y, items, onClose, visible, onSelectionChange }
         position: 'fixed',
         background: '#fff',
         borderRadius: 10,
-        padding: 6,
+        padding: showHeader ? '4px 6px 6px' : 6,
         boxShadow: '0 8px 32px rgba(0,0,0,0.15)',
         border: '1px solid #e5e7eb',
         zIndex: 1500,
-        minWidth: 260,
-        maxWidth: 360,
+        minWidth: 280,
+        maxWidth: 380,
         opacity: visible ? 1 : 0,
         transform: visible ? 'scale(1)' : 'scale(0.95)',
         transformOrigin: 'top left',
@@ -151,6 +178,33 @@ export function ContextMenu({ x, y, items, onClose, visible, onSelectionChange }
         pointerEvents: visible ? 'auto' : 'none'
       }}
     >
+      {showHeader && (
+        <div style={{
+          padding: '10px 12px',
+          marginBottom: 4,
+          borderRadius: 8,
+          background: headerColor ? `${headerColor}10` : '#f9fafb',
+          borderLeft: `3px solid ${headerColor || '#6366f1'}`,
+          fontSize: 12
+        }}>
+          <div style={{ fontWeight: 600, color: '#1f2937', marginBottom: 2 }}>
+            {headerTitle}
+          </div>
+          {headerStatus && (
+            <div style={{
+              fontSize: 11,
+              color: headerColor || '#6b7280',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 4
+            }}>
+              <span style={{ animation: 'spin 0.8s linear infinite', display: 'inline-block' }}>⏳</span>
+              {headerStatus}
+            </div>
+          )}
+        </div>
+      )}
+
       {items.map((item, idx) => {
         if (item.divider) {
           return (
@@ -159,7 +213,7 @@ export function ContextMenu({ x, y, items, onClose, visible, onSelectionChange }
               style={{
                 height: 1,
                 background: '#e5e7eb',
-                margin: '6px 4px'
+                margin: '4px 4px'
               }}
             />
           )
@@ -178,7 +232,7 @@ export function ContextMenu({ x, y, items, onClose, visible, onSelectionChange }
         }
 
         const handleMouseEnter = () => {
-          setSelectedIndex(validIdx)
+          safeSetSelected(validIdx)
         }
 
         return (
@@ -210,7 +264,7 @@ export function ContextMenu({ x, y, items, onClose, visible, onSelectionChange }
               <div style={{
                 position: 'absolute',
                 inset: 0,
-                background: 'linear-gradient(90deg, transparent, rgba(99,102,241,0.08), transparent)',
+                background: 'linear-gradient(90deg, transparent, rgba(99,102,241,0.06), transparent)',
                 animation: 'shimmer 1.5s infinite'
               }} />
             )}
@@ -265,43 +319,60 @@ export function ContextMenu({ x, y, items, onClose, visible, onSelectionChange }
 }
 
 export function useContextMenu() {
+  const mountedRef = useRef(false)
   const [state, setState] = useState({
     visible: false,
     x: 0,
     y: 0,
     items: [],
-    contextData: null
+    contextData: null,
+    headerTitle: null,
+    headerStatus: null,
+    headerColor: null
   })
 
-  const show = useCallback((e, items, contextData = null) => {
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+
+  const safeSetState = useCallback((updater) => {
+    if (!mountedRef.current) return
+    setState(updater)
+  }, [])
+
+  const show = useCallback((e, items, options = {}) => {
     e.preventDefault?.()
     e.stopPropagation?.()
     const clientX = e.clientX ?? e.touches?.[0]?.clientX ?? 0
     const clientY = e.clientY ?? e.touches?.[0]?.clientY ?? 0
-    setState({
+    safeSetState({
       visible: true,
       x: clientX,
       y: clientY,
-      items: [...items],
-      contextData
+      items: Array.isArray(items) ? [...items] : [],
+      contextData: options.contextData ?? null,
+      headerTitle: options.headerTitle ?? null,
+      headerStatus: options.headerStatus ?? null,
+      headerColor: options.headerColor ?? null
     })
-  }, [])
+  }, [safeSetState])
 
   const hide = useCallback(() => {
-    setState(s => ({ ...s, visible: false }))
-  }, [])
+    safeSetState(s => ({ ...s, visible: false }))
+  }, [safeSetState])
 
   const updateItems = useCallback((itemsOrUpdater) => {
-    setState(s => {
+    safeSetState(s => {
       const newItems = typeof itemsOrUpdater === 'function'
         ? itemsOrUpdater(s.items)
         : itemsOrUpdater
-      return { ...s, items: [...newItems] }
+      return { ...s, items: Array.isArray(newItems) ? [...newItems] : s.items }
     })
-  }, [])
+  }, [safeSetState])
 
   const updateItem = useCallback((indexOrPredicate, updates) => {
-    setState(s => {
+    safeSetState(s => {
       const newItems = [...s.items]
       const idx = typeof indexOrPredicate === 'function'
         ? newItems.findIndex(indexOrPredicate)
@@ -311,7 +382,16 @@ export function useContextMenu() {
       }
       return { ...s, items: newItems }
     })
-  }, [])
+  }, [safeSetState])
+
+  const setHeader = useCallback((header) => {
+    safeSetState(s => ({
+      ...s,
+      headerTitle: header?.title ?? s.headerTitle,
+      headerStatus: header?.status ?? s.headerStatus,
+      headerColor: header?.color ?? s.headerColor
+    }))
+  }, [safeSetState])
 
   return {
     ...state,
@@ -319,6 +399,7 @@ export function useContextMenu() {
     hide,
     updateItems,
     updateItem,
+    setHeader,
     ContextMenuComponent: (
       <ContextMenu
         x={state.x}
@@ -326,6 +407,9 @@ export function useContextMenu() {
         items={state.items}
         onClose={hide}
         visible={state.visible}
+        headerTitle={state.headerTitle}
+        headerStatus={state.headerStatus}
+        headerColor={state.headerColor}
       />
     )
   }
