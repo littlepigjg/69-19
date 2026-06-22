@@ -1,13 +1,56 @@
-import React, { useState, useMemo } from 'react'
-import { Link } from 'react-router-dom'
+import React, { useState, useMemo, useRef, useEffect } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
 import { useApp } from '../App.jsx'
 import StatusBadge from '../components/StatusBadge.jsx'
 import Modal from '../components/Modal.jsx'
 import MiniAvailabilityBars from '../components/MiniAvailabilityBars.jsx'
 import { AvailabilityTrendChart, HourSelector } from '../components/Charts.jsx'
 import { formatRelativeTime } from '../lib/utils'
+import { useContextMenu } from '../components/ContextMenu.jsx'
+import { useToast } from '../components/Toast.jsx'
+import { useConfirm } from '../components/ConfirmDialog.jsx'
+import useApi from '../hooks/useApi'
 
-function ServiceCard({ service, onClick, selected }) {
+function ServiceCard({ service, onClick, selected, onContextMenu, menuServiceId }) {
+  const longPressTimer = useRef(null)
+  const isLongPress = useRef(false)
+
+  const handleTouchStart = (e) => {
+    isLongPress.current = false
+    longPressTimer.current = setTimeout(() => {
+      isLongPress.current = true
+      onContextMenu?.(e, service)
+    }, 500)
+  }
+
+  const handleTouchMove = () => {
+    if (longPressTimer.current) {
+      clearTimeout(longPressTimer.current)
+      longPressTimer.current = null
+    }
+  }
+
+  const handleTouchEnd = (e) => {
+    if (longPressTimer.current) {
+      clearTimeout(longPressTimer.current)
+      longPressTimer.current = null
+    }
+    if (isLongPress.current) {
+      e.preventDefault()
+    }
+  }
+
+  const handleContextMenu = (e) => {
+    e.preventDefault()
+    onContextMenu?.(e, service)
+  }
+
+  const handleClick = (e) => {
+    if (!isLongPress.current) {
+      onClick?.(e)
+    }
+    isLongPress.current = false
+  }
   const statusColor = {
     up: '#10b981', down: '#ef4444', maintenance: '#f59e0b', unknown: '#9ca3af'
   }[service.summary?.status] || '#9ca3af'
@@ -15,15 +58,32 @@ function ServiceCard({ service, onClick, selected }) {
   const avail = service.summary?.availability ?? 0
   const availColor = avail >= 99 ? '#059669' : avail >= 95 ? '#d97706' : '#dc2626'
 
+  useEffect(() => {
+    return () => {
+      if (longPressTimer.current) {
+        clearTimeout(longPressTimer.current)
+      }
+    }
+  }, [])
+
   return (
     <div
-      onClick={onClick}
+      onClick={handleClick}
+      onContextMenu={handleContextMenu}
+      onTouchStart={handleTouchStart}
+      onTouchMove={handleTouchMove}
+      onTouchEnd={handleTouchEnd}
       style={{
         background: '#fff', borderRadius: 14, padding: 20,
         border: selected ? `2px solid ${statusColor}` : '2px solid transparent',
-        boxShadow: selected ? `0 4px 20px ${statusColor}33` : '0 1px 3px rgba(0,0,0,0.06)',
+        boxShadow: menuServiceId === service.id
+          ? `0 4px 20px ${statusColor}55`
+          : selected
+            ? `0 4px 20px ${statusColor}33`
+            : '0 1px 3px rgba(0,0,0,0.06)',
         cursor: 'pointer', transition: 'all 0.2s',
-        minWidth: 280, flex: '1 1 320px'
+        minWidth: 280, flex: '1 1 320px',
+        transform: menuServiceId === service.id ? 'translateY(-2px)' : 'none'
       }}
     >
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 14 }}>
@@ -138,8 +198,194 @@ function StatBox({ label, value, mono }) {
 }
 
 export default function StatusPage() {
-  const { services, lastUpdate, isConnected, connectionState } = useApp()
+  const { services, fetchServices, maintenance, fetchMaintenance, lastUpdate, isConnected, connectionState } = useApp()
   const [selected, setSelected] = useState(null)
+  const [menuServiceId, setMenuServiceId] = useState(null)
+  const [loadingAction, setLoadingAction] = useState(null)
+  const navigate = useNavigate()
+  const { show: showMenu, hide: hideMenu, ContextMenuComponent } = useContextMenu()
+  const { show: showToast, ToastComponent } = useToast()
+  const { confirm, setLoading: setConfirmLoading, ConfirmDialogComponent } = useConfirm()
+  const { post, put, del } = useApi('/api')
+
+  const currentService = menuServiceId ? services.find(s => s.id === menuServiceId) : null
+  const isMaintenance = currentService?.summary?.status === 'maintenance'
+
+  const handleTriggerCheck = async (service) => {
+    setLoadingAction(`check-${service.id}`)
+    try {
+      await post(`/services/${service.id}/check`)
+      showToast(`已触发「${service.name}」检测`, 'success')
+      setTimeout(fetchServices, 2000)
+    } catch (e) {
+      showToast(e.message || '触发失败', 'error')
+    } finally {
+      setLoadingAction(null)
+      hideMenu()
+    }
+  }
+
+  const handleQuickMaintenance = async (service, minutes) => {
+    setLoadingAction(`maint-${service.id}`)
+    try {
+      await post('/maintenance/quick', { service_id: service.id, minutes })
+      await fetchMaintenance()
+      await fetchServices()
+      showToast(`已设置 ${minutes} 分钟维护窗口`, 'success')
+    } catch (e) {
+      showToast(e.message || '创建失败', 'error')
+    } finally {
+      setLoadingAction(null)
+      hideMenu()
+    }
+  }
+
+  const handleExitMaintenance = async (service) => {
+    setLoadingAction(`exit-maint-${service.id}`)
+    try {
+      const activeMaint = maintenance.filter(m =>
+        m.service_id === service.id && m.active &&
+        new Date(m.start_time) <= new Date() && new Date(m.end_time) >= new Date()
+      )
+      for (const m of activeMaint) {
+        await put(`/maintenance/${m.id}`, { active: 0 })
+      }
+      await fetchMaintenance()
+      await fetchServices()
+      showToast('已退出维护模式', 'success')
+    } catch (e) {
+      showToast(e.message || '操作失败', 'error')
+    } finally {
+      setLoadingAction(null)
+      hideMenu()
+    }
+  }
+
+  const handleViewDetail = (service) => {
+    setSelected(service.id)
+    hideMenu()
+  }
+
+  const handleEditConfig = (service) => {
+    navigate(`/admin?edit=${service.id}`)
+    hideMenu()
+  }
+
+  const handleCloneService = async (service) => {
+    setLoadingAction(`clone-${service.id}`)
+    try {
+      const cloneData = {
+        ...service,
+        name: `${service.name} (副本)`,
+        id: undefined
+      }
+      delete cloneData.id
+      delete cloneData.summary
+      await post('/services', cloneData)
+      await fetchServices()
+      showToast(`已克隆「${service.name}」`, 'success')
+    } catch (e) {
+      showToast(e.message || '克隆失败', 'error')
+    } finally {
+      setLoadingAction(null)
+      hideMenu()
+    }
+  }
+
+  const handleDeleteService = async (service) => {
+    const ok = await confirm({
+      title: '确认删除',
+      message: `确定要删除服务「${service.name}」吗？此操作不可恢复。`,
+      confirmText: '删除',
+      danger: true
+    })
+    if (!ok) {
+      hideMenu()
+      return
+    }
+
+    setConfirmLoading(true)
+    try {
+      await del(`/services/${service.id}`)
+      await fetchServices()
+      showToast(`已删除「${service.name}」`, 'success')
+      if (selected === service.id) {
+        setSelected(null)
+      }
+    } catch (e) {
+      showToast(e.message || '删除失败', 'error')
+    } finally {
+      setConfirmLoading(false)
+      hideMenu()
+    }
+  }
+
+  const buildMenuItems = (service) => {
+    const items = [
+      {
+        label: '立即检测',
+        icon: '⟳',
+        shortcut: 'R',
+        onClick: () => handleTriggerCheck(service),
+        loading: loadingAction === `check-${service.id}`,
+        color: 'primary'
+      },
+      isMaintenance
+        ? {
+            label: '退出维护',
+            icon: '▶',
+            shortcut: 'M',
+            onClick: () => handleExitMaintenance(service),
+            loading: loadingAction === `exit-maint-${service.id}`,
+            color: 'success'
+          }
+        : {
+            label: '进入维护模式',
+            icon: '⚙',
+            shortcut: 'M',
+            onClick: () => handleQuickMaintenance(service, 60),
+            loading: loadingAction === `maint-${service.id}`,
+            color: 'warning'
+          },
+      { divider: true },
+      {
+        label: '查看详情',
+        icon: 'ℹ',
+        shortcut: 'D',
+        onClick: () => handleViewDetail(service),
+        color: 'default'
+      },
+      {
+        label: '编辑配置',
+        icon: '✎',
+        shortcut: 'E',
+        onClick: () => handleEditConfig(service),
+        color: 'primary'
+      },
+      {
+        label: '克隆服务',
+        icon: '⎘',
+        shortcut: 'C',
+        onClick: () => handleCloneService(service),
+        loading: loadingAction === `clone-${service.id}`,
+        color: 'default'
+      },
+      { divider: true },
+      {
+        label: '删除服务',
+        icon: '✕',
+        shortcut: 'Del',
+        onClick: () => handleDeleteService(service),
+        color: 'danger'
+      }
+    ]
+    return items
+  }
+
+  const handleContextMenu = (e, service) => {
+    setMenuServiceId(service.id)
+    showMenu(e, buildMenuItems(service))
+  }
 
   const counts = useMemo(() => {
     let up = 0, down = 0, maint = 0, unk = 0
@@ -223,6 +469,8 @@ export default function StatusPage() {
             service={svc}
             selected={selected === svc.id}
             onClick={() => setSelected(selected === svc.id ? null : svc.id)}
+            onContextMenu={handleContextMenu}
+            menuServiceId={menuServiceId}
           />
         ))}
       </div>
@@ -239,6 +487,10 @@ export default function StatusPage() {
           数据更新于 {new Date(lastUpdate).toLocaleString('zh-CN')} · 状态变化实时推送
         </div>
       )}
+
+      {ContextMenuComponent}
+      {ToastComponent}
+      {ConfirmDialogComponent}
     </div>
   )
 }

@@ -1,5 +1,6 @@
-import React, { useState, useMemo } from 'react'
+import React, { useState, useMemo, useEffect } from 'react'
 import { useApp } from '../App.jsx'
+import { useLocation, useNavigate } from 'react-router-dom'
 import moment from 'moment'
 import Modal from '../components/Modal.jsx'
 import StatusBadge from '../components/StatusBadge.jsx'
@@ -293,6 +294,20 @@ export default function AdminPage() {
   const [openMaintenanceMenu, setOpenMaintenanceMenu] = useState(null)
   const { get, post, put, del } = useApi('/api')
   const { toast, show: showToast } = useToast()
+  const location = useLocation()
+  const navigate = useNavigate()
+
+  useEffect(() => {
+    const params = new URLSearchParams(location.search)
+    const editId = params.get('edit')
+    if (editId && services.length > 0) {
+      const svc = services.find(s => String(s.id) === editId || s.id === parseInt(editId, 10))
+      if (svc) {
+        setShowServiceForm({ mode: 'edit', data: svc })
+        navigate('/admin', { replace: true })
+      }
+    }
+  }, [location.search, services, navigate])
 
   const handleCreateService = async (data) => {
     try {
