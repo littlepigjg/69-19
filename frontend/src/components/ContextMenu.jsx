@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react'
+import { formatShortcut, matchShortcut } from '../lib/shortcuts'
 
 export function ContextMenu({ x, y, items, onClose, visible }) {
   const menuRef = useRef(null)
@@ -19,10 +20,10 @@ export function ContextMenu({ x, y, items, onClose, visible }) {
           let left = x
           let top = y
           if (left + rect.width > viewportW) {
-            left = viewportW - rect.width - 8
+            left = Math.max(8, viewportW - rect.width - 8)
           }
           if (top + rect.height > viewportH) {
-            top = viewportH - rect.height - 8
+            top = Math.max(8, viewportH - rect.height - 8)
           }
           menuRef.current.style.left = `${left}px`
           menuRef.current.style.top = `${top}px`
@@ -43,26 +44,28 @@ export function ContextMenu({ x, y, items, onClose, visible }) {
     }
 
     const handleKeyDown = (e) => {
-      if (e.key === 'Escape') {
+      const key = e.key.toLowerCase()
+
+      if (key === 'escape') {
         e.preventDefault()
         onClose?.()
         return
       }
-      if (e.key === 'ArrowDown') {
+      if (key === 'arrowdown') {
         e.preventDefault()
         setSelectedIndex(prev => {
           if (prev < 0) return 0
           if (prev >= validItems.length - 1) return 0
           return prev + 1
         })
-      } else if (e.key === 'ArrowUp') {
+      } else if (key === 'arrowup') {
         e.preventDefault()
         setSelectedIndex(prev => {
           if (prev < 0) return validItems.length - 1
           if (prev <= 0) return validItems.length - 1
           return prev - 1
         })
-      } else if (e.key === 'Enter') {
+      } else if (key === 'enter') {
         e.preventDefault()
         if (selectedIndex >= 0 && selectedIndex < validItems.length) {
           const item = validItems[selectedIndex]
@@ -71,8 +74,7 @@ export function ContextMenu({ x, y, items, onClose, visible }) {
           }
         }
       } else {
-        const key = e.key.toLowerCase()
-        const item = validItems.find(i => i.shortcut?.toLowerCase() === key)
+        const item = validItems.find(i => matchShortcut(e.key, i.shortcut))
         if (item && !item.disabled && !item.loading) {
           e.preventDefault()
           item.onClick?.()
@@ -93,6 +95,14 @@ export function ContextMenu({ x, y, items, onClose, visible }) {
 
   if (!visible && !mounted) return null
 
+  const colorMap = {
+    default: '#374151',
+    primary: '#4f46e5',
+    success: '#059669',
+    warning: '#d97706',
+    danger: '#dc2626'
+  }
+
   return (
     <div
       ref={menuRef}
@@ -105,7 +115,7 @@ export function ContextMenu({ x, y, items, onClose, visible }) {
         boxShadow: '0 8px 32px rgba(0,0,0,0.15)',
         border: '1px solid #e5e7eb',
         zIndex: 1500,
-        minWidth: 220,
+        minWidth: 240,
         opacity: 0,
         transform: 'scale(0.95)',
         transformOrigin: 'top left',
@@ -130,6 +140,7 @@ export function ContextMenu({ x, y, items, onClose, visible }) {
 
         const validIdx = validItems.indexOf(item)
         const isSelected = validIdx === selectedIndex
+        const textColor = colorMap[item.color] || colorMap.default
 
         const handleClick = (e) => {
           e.stopPropagation()
@@ -141,15 +152,6 @@ export function ContextMenu({ x, y, items, onClose, visible }) {
         const handleMouseEnter = () => {
           setSelectedIndex(validIdx)
         }
-
-        const colorMap = {
-          default: '#374151',
-          primary: '#4f46e5',
-          success: '#059669',
-          warning: '#d97706',
-          danger: '#dc2626'
-        }
-        const textColor = colorMap[item.color] || colorMap.default
 
         return (
           <button
@@ -163,7 +165,7 @@ export function ContextMenu({ x, y, items, onClose, visible }) {
               gap: 10,
               width: '100%',
               textAlign: 'left',
-              padding: '8px 12px',
+              padding: '10px 12px',
               border: 'none',
               background: isSelected ? '#f3f4f6' : 'transparent',
               cursor: item.disabled || item.loading ? 'not-allowed' : 'pointer',
@@ -175,7 +177,7 @@ export function ContextMenu({ x, y, items, onClose, visible }) {
             }}
           >
             {item.icon && (
-              <span style={{ fontSize: 16, width: 20, textAlign: 'center' }}>
+              <span style={{ fontSize: 16, width: 22, textAlign: 'center' }}>
                 {item.loading ? '⏳' : item.icon}
               </span>
             )}
@@ -185,12 +187,12 @@ export function ContextMenu({ x, y, items, onClose, visible }) {
                 fontSize: 11,
                 color: '#9ca3af',
                 background: '#f3f4f6',
-                padding: '2px 6px',
+                padding: '3px 8px',
                 borderRadius: 4,
                 fontWeight: 500,
-                textTransform: 'uppercase'
+                whiteSpace: 'nowrap'
               }}>
-                {item.shortcut}
+                {formatShortcut(item.shortcut)}
               </span>
             )}
           </button>
@@ -205,10 +207,11 @@ export function useContextMenu() {
     visible: false,
     x: 0,
     y: 0,
-    items: []
+    items: [],
+    contextData: null
   })
 
-  const show = useCallback((e, items) => {
+  const show = useCallback((e, items, contextData = null) => {
     e.preventDefault?.()
     e.stopPropagation?.()
     const clientX = e.clientX ?? e.touches?.[0]?.clientX ?? 0
@@ -217,7 +220,8 @@ export function useContextMenu() {
       visible: true,
       x: clientX,
       y: clientY,
-      items
+      items,
+      contextData
     })
   }, [])
 
@@ -225,10 +229,15 @@ export function useContextMenu() {
     setState(s => ({ ...s, visible: false }))
   }, [])
 
+  const updateItems = useCallback((items) => {
+    setState(s => ({ ...s, items }))
+  }, [])
+
   return {
     ...state,
     show,
     hide,
+    updateItems,
     ContextMenuComponent: (
       <ContextMenu
         x={state.x}
